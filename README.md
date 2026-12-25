@@ -12,9 +12,12 @@ There is no backend: the page talks to llama-server directly, and its only setti
 
 ## Run
 
+Requires [Bun](https://bun.sh) 1.3 or newer; nothing here needs Node. Vite, TypeScript and oxlint all
+run on the Bun runtime.
+
 ```bash
-npm install
-npm run dev
+bun install
+bun run dev
 ```
 
 Set the llama-server URL in the header (stored in the browser). To bake a default into a build, set
@@ -53,5 +56,6 @@ PDFs are rasterised to page images in the browser, because llama.cpp has no PDF 
 inlined as a text part. Those parts reach the chat completion only; `/v1/systemone` gets text.
 
 ```bash
-npm run build   # static files in dist/, servable by any web server
+bun run build       # typecheck, then static files in dist/, servable by any web server
+bun run preview     # serve the built files
 ```
