@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { decide, streamChat, systemOneBody, type ApiRequest, type ChatTimings, type DecisionResponse } from '../lib/api'
-import { questionsFromSchema, toJsonSchema } from '../lib/schema'
+import { fitNumericSteps, questionsFromSchema, toJsonSchema } from '../lib/schema'
 import { useSettings } from '../lib/settings'
 import { PRESETS } from '../playground/presets'
 import { SchemaEditor } from '../components/SchemaEditor'
@@ -27,7 +27,9 @@ function presetInputs(id: string): Inputs {
 function loadInputs(): Inputs {
   try {
     const saved = JSON.parse(localStorage.getItem(STORE) || 'null')
-    if (saved?.schema != null) return saved
+    // A request saved against the old /v1/decision schema can hold a numeric field too wide for a
+    // systemone score; give it the grid it will be scored on instead of failing on the first run.
+    if (saved?.schema != null) return { ...saved, schema: JSON.stringify(fitNumericSteps(JSON.parse(saved.schema)), null, 2) }
   } catch {
     /* fall through to the first preset */
   }

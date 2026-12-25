@@ -124,6 +124,41 @@ export interface QuestionSet {
   fields: Record<string, QuestionSpec>
 }
 
+// Requests saved by earlier versions can carry numeric fields too wide for a systemone score.
+// Give such a field the smallest step that lands on at most 10 levels, so the JSON itself shows the
+// grid it is scored on. Fields that already fit, or have no usable range, are left untouched.
+export function fitNumericSteps(schema: Json): Json {
+  const js = !!schema.properties
+  const props = (js ? schema.properties : schema) as Record<string, Json>
+  const next: Record<string, Json> = {}
+  for (const [name, raw] of Object.entries(props)) {
+    const f = { ...(raw as Json) }
+    const kind = f.enum || f.choices ? 'enum' : (f.type as string)
+    const key = js ? 'multipleOf' : 'step'
+    if (kind === 'integer' || kind === 'number') {
+      const min = Number(f.minimum)
+      const max = Number(f.maximum)
+      const step = Number(f[key] ?? (kind === 'integer' ? 1 : NaN))
+      const spread = max - min
+      const count = spread / step
+      if (Number.isFinite(count) && step > 0 && spread > 0 && Math.abs(count - Math.round(count)) < 1e-7 && Math.round(count) + 1 > 10) {
+        const want = Math.ceil(spread / 9)
+        let fit: number
+        if (kind === 'integer') {
+          let s = Math.max(1, want)
+          while (s < spread && spread % s !== 0) s++
+          fit = s >= spread ? want : s // a prime spread has no smaller divisor; keep a 10-step grid
+        } else {
+          fit = Number((step * Math.ceil((Math.round(count) + 1) / 10)).toFixed(10))
+        }
+        f[key] = fit
+      }
+    }
+    next[name] = f
+  }
+  return js ? { ...schema, properties: next } : next
+}
+
 // Throws with the field name when a field cannot be expressed as a systemone question.
 export function questionsFromSchema(schema: Json): QuestionSet {
   const questions: Record<string, Question> = {}
