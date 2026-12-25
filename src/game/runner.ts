@@ -1,10 +1,12 @@
 // Game loop: fixed 120 Hz physics on animation frames, and a decision loop that asks llama-server's
-// /v1/decision for each agent's controls at the chosen rate. The simulation keeps running while a
-// request is in flight; controls apply when the answer arrives.
+// /v1/systemone for each agent's controls at the chosen rate. The endpoint takes one state per
+// request, so a duel costs two calls per decision. The simulation keeps running while a request is in
+// flight; controls apply when the answer arrives.
 import { applyControls, createGame, idle, update, validateControls } from './sim.js'
 import { aimDeviation, buildLayaContext, LAYA_SCHEMA } from './aim-context.js'
 import { mojoContext } from './compact.js'
-import { decide, type ApiRequest, type DecisionResponse } from '../lib/api'
+import { decide, systemOneBody, type ApiRequest, type DecisionResponse } from '../lib/api'
+import { questionsFromSchema, type QuestionSet } from '../lib/schema'
 
 // Field rules point at the aim fields the model is given, matching the instructions below.
 // Combat fixtures (36 states, aim info on): turn_dir 18/18, turn_angle 18/18, fire 18/18 on the 35B.
@@ -24,7 +26,8 @@ export const GAME_SCHEMA = {
     type: 'integer',
     minimum: 0,
     maximum: 90,
-    description: 'aim_deviation_degrees, capped at 90; 0 when aligned. Without aim fields, the smallest angle between heading and bearing_degrees, capped at 90.',
+    step: 10,
+    description: 'aim_deviation_degrees, capped at 90, to the nearest 10 degrees; 0 when aligned. Without aim fields, the smallest angle between heading and bearing_degrees, capped at 90.',
   },
 }
 
@@ -51,14 +54,9 @@ export interface GameConfig {
 }
 
 export interface AgentTiming {
-  batched: boolean // decided in one request together with the other agent
   roundTrip: number
   server: number
-  prefill: number
-  scoring: number
-  cached: boolean
-  sharedTokens: number
-  contextTokens: number
+  inputTokens: number
 }
 
 const PHYSICS_DT = 1 / 120
@@ -168,11 +166,8 @@ export class GameRunner {
     return { instructions: static_context, context }
   }
 
-  private request(instructions: string, contexts: string[]): ApiRequest {
-    return {
-      url: `${this.cfg.server}/v1/decision`,
-      body: { model: this.cfg.model, instructions, contexts, schema: GAME_SCHEMA, cache_prompt: true },
-    }
+  private request(instructions: string, context: string, questions: QuestionSet['questions']): ApiRequest {
+    return { url: `${this.cfg.server}/v1/systemone`, body: systemOneBody(this.cfg.model, instructions, context, questions) }
   }
 
   private async cycle(token: number, once: boolean) {
@@ -189,34 +184,23 @@ export class GameRunner {
     try {
       const seen = actors.map((a) => this.observe(snapshot, dt, a))
       actors.forEach((a, k) => (this.contexts[a] = seen[k].context))
-      // Agents with the same fixed prompt decide in one request, one context each.
-      const groups = seen.every((o) => o.instructions === seen[0].instructions) ? [actors] : actors.map((a) => [a])
+      // One state per request: a duel is two calls, one per agent.
+      const questions = questionsFromSchema(GAME_SCHEMA).questions
       this.requests = []
       this.responses = []
-      for (const group of groups) {
+      for (const [k, actor] of actors.entries()) {
         if (token !== this.generation) return
-        this.status = `Requesting ${group.map((a) => (a === 'player' ? 'cyan' : 'red')).join(' + ')} controls…`
-        const req = this.request(seen[actors.indexOf(group[0])].instructions, group.map((a) => this.contexts[a]!))
-        this.requests.push(req)
+        this.status = `Requesting ${actor === 'player' ? 'cyan' : 'red'} controls…`
+        const { instructions, context } = seen[k]
+        this.requests.push(this.request(instructions, context, questions))
         this.calls++
         const t0 = performance.now()
-        const data = await decide(req)
+        const data = await decide(this.cfg.server, this.cfg.model, { instructions, contexts: [context], schema: GAME_SCHEMA })
         if (token !== this.generation) return
         this.responses.push(data)
-        group.forEach((actor, k) => {
-          const item = data.results[k]
-          this.timings[actor] = {
-            batched: group.length > 1,
-            roundTrip: performance.now() - t0,
-            server: data.timings.total_ms,
-            prefill: data.timings.prefill_ms,
-            scoring: data.timings.scoring_ms,
-            cached: data.usage.cached_tokens > 0,
-            sharedTokens: data.usage.prompt_tokens - data.usage.context_tokens,
-            contextTokens: item.usage.context_tokens,
-          }
-          controls[actor] = validateControls({ ...item.decision, turn_angle: Number(item.decision.turn_angle) })
-        })
+        const item = data.results[0]
+        this.timings[actor] = { roundTrip: performance.now() - t0, server: data.timing.total_ms, inputTokens: item.usage.input_tokens }
+        controls[actor] = validateControls({ ...item.decision, turn_angle: Number(item.decision.turn_angle) })
       }
       if (token !== this.generation) return
       this.latency = performance.now() - started

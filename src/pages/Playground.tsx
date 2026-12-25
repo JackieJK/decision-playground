@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { decide, streamChat, type ApiRequest, type ChatTimings, type DecisionResponse } from '../lib/api'
-import { toJsonSchema } from '../lib/schema'
+import { decide, streamChat, systemOneBody, type ApiRequest, type ChatTimings, type DecisionResponse } from '../lib/api'
+import { questionsFromSchema, toJsonSchema } from '../lib/schema'
 import { useSettings } from '../lib/settings'
 import { PRESETS } from '../playground/presets'
 import { SchemaEditor } from '../components/SchemaEditor'
@@ -8,7 +8,7 @@ import { Stopwatch, type StopwatchHandle } from '../components/Stopwatch'
 import { useSplit } from '../components/Gutter'
 import { ModelSelect, useModelChoice, useModels } from '../components/ModelSelect'
 import { Attachments, useModalities } from '../components/Attachments'
-import { contentParts, decisionContexts, shrinkPayload, type Attachment } from '../lib/multimodal'
+import { contentParts, shrinkPayload, type Attachment } from '../lib/multimodal'
 
 const STORE = 'decision-playground.request'
 
@@ -35,8 +35,6 @@ function loadInputs(): Inputs {
 }
 
 interface Options {
-  mode: string
-  cache: boolean
   maxTokens: number
   temperature: number
   grammar: boolean
@@ -63,7 +61,7 @@ export function Playground() {
   const [inputs, setInputs] = useState<Inputs>(loadInputs)
   const [files, setFiles] = useState<Attachment[]>([])
   const modalities = useModalities(server, model)
-  const [opts, setOpts] = useState<Options>({ mode: 'auto', cache: true, maxTokens: 1024, temperature: 0, grammar: true, thinking: false })
+  const [opts, setOpts] = useState<Options>({ maxTokens: 1024, temperature: 0, grammar: true, thinking: false })
 
   const [dec, setDec] = useState<RunState>(idleRun)
   const [decResult, setDecResult] = useState<DecisionResponse | null>(null)
@@ -116,11 +114,11 @@ export function Playground() {
   }, [inputs.schema])
 
   const contexts = useMemo(() => splitContexts(inputs.context), [inputs.context])
-  const decisionCtx = useMemo(() => decisionContexts(contexts, files), [contexts, files])
 
+  // /v1/systemone takes one state per request: the preview is the first of N, one per context.
   const decisionRequest = (): ApiRequest => ({
-    url: `${server}/v1/decision`,
-    body: { model, instructions: inputs.instructions, contexts: decisionCtx.contexts, schema: schemaObj.value, mode: opts.mode, cache_prompt: opts.cache },
+    url: `${server}/v1/systemone`,
+    body: systemOneBody(model, inputs.instructions, contexts[0] || '', questionsFromSchema(schemaObj.value!).questions),
   })
   // The LLM has no bulk form: one chat completion per context, run one after another.
   const llmRequest = (context: string): ApiRequest => {
@@ -149,24 +147,25 @@ export function Playground() {
   const isCold = (list = models) => list.find((m) => m.id === model)?.status === 'unloaded'
 
   async function runDecision(signal: AbortSignal) {
-    const req = decisionRequest()
     const cold = isCold()
-    setSent((s) => ({ ...s, dec: req }))
     setDecResult(null)
     setDec({ ...idleRun, running: true, status: cold ? 'loading model…' : 'deciding…' })
     decTimer.current?.start()
     try {
-      const data = await decide(req, signal)
+      if (!schemaObj.value) throw new Error(schemaObj.error || 'the schema is not valid JSON')
+      // Build the preview before handing it to setState: a throw inside an updater unmounts the tree.
+      const preview = decisionRequest()
+      setSent((s) => ({ ...s, dec: preview }))
+      const data = await decide(server, model, { instructions: inputs.instructions, contexts, schema: schemaObj.value }, signal)
       const wall = decTimer.current!.stop()
-      decTimer.current!.showServer(data.timings.total_ms)
       setDecResult(data)
-      const many = data.results.length > 1 ? `${data.results.length} decisions · ` : ''
+      const many = contexts.length > 1 ? `${contexts.length} contexts · ` : ''
       setDec({
         running: false,
         roundTrip: wall,
-        server: data.timings.total_ms,
+        server: data.timing.total_ms,
         error: '',
-        status: `done · ${many}round trip ${Math.round(wall)} ms${cold ? ' incl. load' : ''}${data.usage.cached_tokens ? '' : ' · cold cache'}`,
+        status: `done · ${many}round trip ${Math.round(wall)} ms${cold ? ' incl. load' : ''}`,
       })
     } catch (e) {
       decTimer.current?.stop()
@@ -294,8 +293,8 @@ export function Playground() {
       }
       note = 'preview from the current inputs, not sent yet'
     }
-    if (card === 'llm' && contexts.length > 1) note += ` · first of ${contexts.length} requests, one per context`
-    if (card === 'dec' && decisionCtx.note) note += ` · ${decisionCtx.note}`
+    if (contexts.length > 1) note += ` · first of ${contexts.length} requests, one per context`
+    if (card === 'dec' && files.length) note += ' · attachments go to the LLM run only'
     return (
       <>
         <span className="meta">{`// ${note}\nPOST ${req.url}\nContent-Type: application/json\n\n`}</span>
@@ -389,7 +388,7 @@ export function Playground() {
       (dec.roundTrip && llm.roundTrip ? ` · round trip ${Math.round(dec.roundTrip)} vs ${Math.round(llm.roundTrip)} ms` : '')
     : ''
 
-  const t = decResult?.timings
+  const t = decResult?.timing
   const u = decResult?.usage
   const tabs = (card: 'dec' | 'llm') => (
     <span className="seg view" role="group" aria-label="View">
@@ -431,24 +430,12 @@ export function Playground() {
           <SchemaEditor value={inputs.schema} onChange={(schema) => update({ schema })} />
           <div className="box c">
             <div className="lbl">
-              Context <small>{contexts.length > 1 ? `${contexts.length} contexts · one decision each` : 'user message · separate several with a --- line'}</small>
+              Context <small>{contexts.length > 1 ? `${contexts.length} contexts · one request each` : 'user message · separate several with a --- line'}</small>
             </div>
             <textarea spellCheck={false} value={inputs.context} onChange={(e) => update({ context: e.target.value })} aria-label="Context" />
             <Attachments modalities={modalities} value={files} onChange={setFiles} />
           </div>
           <div className="opts">
-            <label className="ctl">
-              Mode
-              <select value={opts.mode} onChange={(e) => setOpts({ ...opts, mode: e.target.value })}>
-                <option>auto</option>
-                <option>tree</option>
-                <option>greedy</option>
-              </select>
-            </label>
-            <label className="ctl">
-              <input type="checkbox" checked={opts.cache} onChange={(e) => setOpts({ ...opts, cache: e.target.checked })} />
-              prompt cache
-            </label>
             <label className="ctl">
               LLM max
               <input type="number" min={16} max={8192} value={opts.maxTokens} onChange={(e) => setOpts({ ...opts, maxTokens: Number(e.target.value) })} />
@@ -467,7 +454,7 @@ export function Playground() {
             </label>
           </div>
           <div className="runs">
-            <button type="button" className="primary" disabled={busy || !model} title={decisionCtx.note || undefined} onClick={() => run('dec')}>
+            <button type="button" className="primary" disabled={busy || !model} onClick={() => run('dec')}>
               Decision
             </button>
             <button type="button" className="llmbtn" disabled={busy || !model} onClick={() => run('llm')}>
@@ -487,20 +474,17 @@ export function Playground() {
           <div className="runners" style={cards.style}>
             <article className="card run dec">
               <div className="rhead">
-                <b>/v1/decision</b>
+                <b>/v1/systemone</b>
                 <span className={`state${dec.running ? ' on' : ''}`}>{dec.status}</span>
                 {tabs('dec')}
                 <Stopwatch ref={decTimer} className="timer" />
               </div>
               <div className="stats">
-                <span><b>{n(t?.prefill_ms, 1)}</b>prefill ms</span>
-                <span><b>{n(t?.scoring_ms, 1)}</b>scoring ms</span>
                 <span><b>{n(dec.roundTrip)}</b>round trip ms</span>
-                {(items?.length || 0) > 1 && <span><b>{n(t?.per_decision_ms, 1)}</b>ms / decision</span>}
-                <span><b>{n(u?.prompt_tokens)}</b>prompt tok</span>
-                <span><b>{n(u?.cached_tokens)}</b>cached</span>
-                {u?.media_tokens ? <span><b>{n(u.media_tokens)}</b>media tok</span> : null}
-                <span><b>{n(u?.scored_rows)}</b>rows</span>
+                <span><b>{n(t?.per_decision_ms, 1)}</b>ms / decision</span>
+                <span><b>{n(u?.input_tokens)}</b>input tok</span>
+                <span><b>{contexts.length || '–'}</b>requests</span>
+                <span><b>{names.length || '–'}</b>fields</span>
               </div>
               {view.dec === 'out' ? (
                 <pre aria-live="polite">

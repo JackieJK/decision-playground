@@ -1,5 +1,9 @@
 // Decision schemas come in two shapes: compact fields ({name: {type, choices|minimum..., description}})
 // or JSON Schema ({properties: {...}}). The form editor round-trips both, keeping keys it doesn't show.
+//
+// llama-server's /v1/systemone knows three question kinds (choice, score, noul) and at most 10 ordered
+// levels per question, so every field is mapped here: enum -> choice, boolean -> noul and
+// integer/number -> score over an explicit grid of levels.
 
 export const TYPES = ['enum', 'boolean', 'integer', 'number'] as const
 export type FieldType = (typeof TYPES)[number]
@@ -58,32 +62,96 @@ export function serializeForm(form: FormSchema): Json {
     if (f.type === 'integer' || f.type === 'number') {
       o.minimum = f.minimum
       o.maximum = f.maximum
+      const step = f.step ?? (f.type === 'integer' ? 1 : undefined)
+      if (step != null) o[js ? 'multipleOf' : 'step'] = step
     }
-    if (f.type === 'number') o[js ? 'multipleOf' : 'step'] = f.step
     if (f.description) o.description = f.description
     props[f.name] = { ...o, ...f.extra }
   }
   return js ? { ...form.top, type: 'object', properties: props } : props
 }
 
+// The numeric grid a field is scored on: minimum, then minimum + step, ... up to maximum.
+// Null when the range is not an exact grid (or is not numeric at all).
+export function levelsOf(f: FormField): number[] | null {
+  if (f.type !== 'integer' && f.type !== 'number') return null
+  const min = f.minimum
+  const max = f.maximum
+  const step = f.step ?? (f.type === 'integer' ? 1 : NaN)
+  if (min == null || max == null || !Number.isFinite(step) || step <= 0 || max < min) return null
+  const count = (max - min) / step
+  if (!Number.isFinite(count) || Math.abs(count - Math.round(count)) > 1e-7) return null
+  const n = Math.round(count)
+  if (n > 255) return null
+  const out: number[] = []
+  for (let i = 0; i <= n; i++) out.push(Number((min + i * step).toFixed(10)))
+  return out
+}
+
 export function valueCount(f: FormField): number {
   if (f.type === 'boolean') return 2
   if (f.type === 'enum') return f.choices.length
-  if (f.type === 'integer')
-    return Number.isInteger(f.minimum) && Number.isInteger(f.maximum) ? f.maximum! - f.minimum! + 1 : NaN
-  const n = (f.maximum! - f.minimum!) / f.step!
-  return f.step! > 0 && Number.isFinite(n) && Math.abs(n - Math.round(n)) < 1e-7 ? Math.round(n) + 1 : NaN
+  return levelsOf(f)?.length ?? NaN
 }
 
 export function summary(f: FormField): { text: string; bad: boolean } {
-  const n = valueCount(f)
-  const bad = !(n >= 1 && n <= 255)
-  const count = Number.isNaN(n) ? 'bad range' : n > 255 ? `${n} values, max 255` : `${n} values`
-  let text: string
-  if (f.type === 'boolean') text = 'true · false'
-  else if (f.type === 'enum') text = f.choices.length ? f.choices.join(' · ') : 'no values yet'
-  else text = `${f.minimum ?? '?'} – ${f.maximum ?? '?'}` + (f.type === 'number' ? ` step ${f.step ?? '?'}` : '') + ` · ${count}`
+  if (f.type === 'boolean') return { text: 'true · false', bad: false }
+  if (f.type === 'enum') return { text: f.choices.length ? f.choices.join(' · ') : 'no values yet', bad: !(f.choices.length >= 2 && f.choices.length <= 255) }
+  const levels = levelsOf(f)
+  const n = levels?.length ?? NaN
+  const bad = !(n >= 2 && n <= 10)
+  const range = `${f.minimum ?? '?'} – ${f.maximum ?? '?'} step ${f.step ?? 1}`
+  if (!levels) return { text: `${range} · bad grid`, bad: true }
+  const text = n > 10 ? `${range} · ${n} levels, max 10` : `${range} · ${n} levels`
   return { text, bad }
+}
+
+// --- schema -> /v1/systemone questions ---
+
+export interface Question {
+  type: 'choice' | 'score' | 'noul'
+  instructions: string
+  criteria?: Record<string, null> | string[]
+}
+
+export interface QuestionSpec {
+  type: FieldType
+  levels?: number[] // score grid, in order
+}
+
+export interface QuestionSet {
+  questions: Record<string, Question>
+  fields: Record<string, QuestionSpec>
+}
+
+// Throws with the field name when a field cannot be expressed as a systemone question.
+export function questionsFromSchema(schema: Json): QuestionSet {
+  const questions: Record<string, Question> = {}
+  const fields: Record<string, QuestionSpec> = {}
+  for (const f of parseForm(schema).fields) {
+    if (!f.name) throw new Error('every field needs a name')
+    const instructions = f.description.trim()
+    if (f.type === 'enum') {
+      if (f.choices.length < 2) throw new Error(`field "${f.name}": a choice needs at least 2 values`)
+      if (f.choices.length > 255) throw new Error(`field "${f.name}": at most 255 values`)
+      questions[f.name] = { type: 'choice', instructions, criteria: Object.fromEntries(f.choices.map((c) => [c, null])) }
+      fields[f.name] = { type: 'enum' }
+    } else if (f.type === 'boolean') {
+      questions[f.name] = { type: 'noul', instructions }
+      fields[f.name] = { type: 'boolean' }
+    } else {
+      const levels = levelsOf(f)
+      if (!levels) throw new Error(`field "${f.name}": a range needs minimum, maximum and an exact step`)
+      if (levels.length < 2 || levels.length > 10) {
+        const need = Math.ceil((f.maximum! - f.minimum!) / 9)
+        throw new Error(`field "${f.name}": ${levels.length} levels, /v1/systemone scores 2–10; set step ≥ ${need}`)
+      }
+      questions[f.name] = { type: 'score', instructions, criteria: levels.map(String) }
+      fields[f.name] = { type: f.type, levels }
+    }
+  }
+  if (!Object.keys(questions).length) throw new Error('the schema needs at least one field')
+  return { questions, fields }
 }
 
 // The same schema as a strict JSON Schema, for the grammar-constrained LLM comparison.

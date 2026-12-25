@@ -163,48 +163,7 @@ export function contentParts(context: string, attachments: Attachment[]): string
   return context ? [{ type: 'text', text: context }, ...media] : media
 }
 
-// --- files to /v1/decision contexts ---
-
-const partsOf = <T extends ContentPart['type']>(list: Attachment[], type: T) =>
-  list.flatMap((a) => a.parts.filter((p): p is Extract<ContentPart, { type: T }> => p.type === type))
-
-/**
- * /v1/decision takes a context as a string or an array of parts, with any number of text, image_url
- * and input_audio parts (video has no mtmd chunk type; send frames as images). Attachments are one
- * list for the whole request: text goes into every context, and the media goes into every context
- * too - except when the media parts pair up with the contexts one to one (N images or a PDF's pages
- * with N contexts separated by ---), which stays one part per context. That is the gallery case.
- */
-export interface DecisionContexts {
-  contexts: (string | ContentPart[])[]
-  note: string // what the Request tab says about the attachments
-}
-
-export function decisionContexts(contexts: string[], attachments: Attachment[]): DecisionContexts {
-  const live = attachments.filter((a) => !a.error)
-  const texts = partsOf(live, 'text')
-  const media = live.flatMap((a) => a.parts.filter((p) => p.type === 'image_url' || p.type === 'input_audio'))
-  const videos = partsOf(live, 'input_video').length
-  const paired = media.length > 1 && media.length === contexts.length
-
-  const bits: string[] = []
-  if (paired) bits.push(`${media.length} media parts, one per context`)
-  else if (media.length) bits.push(`${media.length} media part${media.length > 1 ? 's' : ''}${contexts.length > 1 ? ' with every context' : ''}`)
-  else if (texts.length) bits.push('text attachment')
-  if (videos) bits.push('video dropped (chat only)')
-  if (!media.length && !texts.length) return { contexts, note: bits.join(' · ') }
-
-  return {
-    contexts: contexts.map((ctx, i) => {
-      const parts: ContentPart[] = []
-      if (ctx) parts.push({ type: 'text', text: ctx })
-      parts.push(...texts)
-      parts.push(...(paired ? [media[i]] : media))
-      return parts
-    }),
-    note: bits.join(' · '),
-  }
-}
+// /v1/systemone takes text only; attachments belong to the chat comparison.
 
 // Request previews replace base64 blobs, which are far too large to print.
 export function shrinkPayload(value: unknown): unknown {

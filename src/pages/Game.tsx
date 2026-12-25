@@ -241,7 +241,7 @@ export function Game() {
             <span className={`state${r.running ? ' on' : ''}`}>{r.status}</span>
             <span className="timer">
               {r.timings.player ? r.timings.player.server.toFixed(0) : '–'}
-              <small>ms server</small>
+              <small>ms fetch</small>
             </span>
           </div>
           <div className="canvas-wrap">
@@ -268,18 +268,14 @@ export function Game() {
               {duel && r.timings.player && (
                 <>
                   <dt>Duel requests</dt>
-                  <dd>{r.timings.player.batched ? 'one request, both agents' : 'one per agent'}</dd>
+                  <dd>one per agent, one after another</dd>
                 </>
               )}
               {actors.map((a) => (
                 <div className="tgroup" key={a} style={{ borderColor: COLORS[a] }}>
-                  <dt>{a === 'player' ? 'Cyan' : 'Red'} server / prefill / scoring</dt>
+                  <dt>{a === 'player' ? 'Cyan' : 'Red'} request / input tokens</dt>
                   <dd>
-                    {ms(r.timings[a]?.server, 1)} / {ms(r.timings[a]?.prefill)} / {ms(r.timings[a]?.scoring)}
-                  </dd>
-                  <dt>Fixed prompt cache · tokens fixed / changing</dt>
-                  <dd>
-                    {r.timings[a] ? (r.timings[a]!.cached ? 'hit' : 'miss') : '—'} · {r.timings[a]?.sharedTokens ?? '—'} / {r.timings[a]?.contextTokens ?? '—'}
+                    {ms(r.timings[a]?.server, 1)} / {r.timings[a]?.inputTokens ?? '—'}
                   </dd>
                 </div>
               ))}
@@ -325,8 +321,7 @@ export function Game() {
                     {r.requests.map((req, k) => (
                       <details key={k}>
                         <summary>
-                          Request body{r.requests.length > 1 ? ` ${k + 1}` : ''} · {(req.body.contexts as string[]).length} context
-                          {(req.body.contexts as string[]).length > 1 ? 's' : ''} · POST {req.url}
+                          Request body{r.requests.length > 1 ? ` ${k + 1}` : ''} · one state · {Object.keys(req.body.questions as object).length} questions · POST {req.url}
                         </summary>
                         <pre>{JSON.stringify(req.body, null, 2)}</pre>
                       </details>
@@ -353,7 +348,7 @@ export function Game() {
 
           <article className="card instr">
             <div className="lbl">
-              Instructions <small>fixed prompt, cached between decisions</small>
+              Instructions <small>fixed prompt, prepended to every state</small>
               <button type="button" className="link" onClick={() => setInstructions(GAME_INSTRUCTIONS)} disabled={instructions === GAME_INSTRUCTIONS}>
                 reset
               </button>

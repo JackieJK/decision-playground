@@ -1,9 +1,10 @@
 // Playground presets: each one is a complete decision request (instructions, schema, context).
 // Sizes go from 3 fields to 30 so the gap between one scoring pass and token-by-token JSON shows.
+// Numeric fields stay on a 2-10 level grid, which is what /v1/systemone can score in one question.
 export interface Preset { id: string; name: string; blurb: string; instructions: string; schema: Record<string, unknown>; context: string }
 const e = (choices: string[], description: string) => ({type: 'enum', choices, description});
 const b = (description: string) => ({type: 'boolean', description});
-const int = (minimum: number, maximum: number, description: string) => ({type: 'integer', minimum, maximum, description});
+const int = (minimum: number, maximum: number, step: number, description: string) => ({type: 'integer', minimum, maximum, step, description});
 
 function squad() {
   const schema: Record<string, unknown> = {};
@@ -22,7 +23,7 @@ function squad() {
     use_smoke: b('true when any unit retreats.'),
     request_reinforcements: b('true when fewer than 6 of our units have health above 40.'),
     scout: e(['none', 'north', 'south', 'east', 'west'], 'The direction of the last known enemy sighting that no unit can see now; none if all are visible.'),
-    alert_level: int(0, 5, 'Number of enemies within range of our base, capped at 5.'),
+      alert_level: int(0, 5, 1, 'Number of enemies within range of our base, capped at 5.'),
   });
   return schema;
 }
@@ -46,7 +47,7 @@ aim: aim_deviation_degrees,aim_deviation_direction`,
     schema: {
       movement: e(['up', 'down', 'left', 'right', 'stay'], 'Approach using global positions: enemy x greater than yours -> right; smaller -> left. Stay if movement is unnecessary.'),
       turn_dir: e(['left', 'right', 'hold'], 'Use aim_deviation_direction; hold only when aim_deviation_degrees is 0.'),
-      turn_angle: int(0, 90, 'aim_deviation_degrees, capped at 90; 0 when aligned.'),
+      turn_angle: int(0, 90, 10, 'aim_deviation_degrees, capped at 90, to the nearest 10 degrees; 0 when aligned.'),
       fire: b('true when aim_deviation_degrees is 10 or less, even while turning; otherwise false.'),
       stance: e(['stand', 'jump', 'crouch'], 'Stand normally; jump or crouch only to dodge an incoming bullet.'),
     },
@@ -68,7 +69,7 @@ aim:33,right`,
   },
   {
     id: 'routing-bulk', name: 'Support ticket routing · 8 tickets in one request',
-    blurb: 'The same three questions for eight tickets: one /v1/decision call against eight chat completions.',
+    blurb: 'The same three questions for eight tickets: eight /v1/systemone calls (one state each) against eight chat completions.',
     instructions: 'Answer each question about this support request from its state.',
     schema: {
       category: e(['billing', 'technical', 'cancellation', 'other'], 'What type of support request is this?'),
@@ -90,7 +91,7 @@ aim:33,right`,
   },
   {
     id: 'screenshot-routing', name: 'Screenshot routing · 5 fields',
-    blurb: 'Attach a screenshot under Context: both runs route the same screen and message.',
+    blurb: 'Attach a screenshot under Context: the LLM run reads the screen, the decision run gets the text only.',
     instructions: `You route an inbound customer message and, when one is attached, the screenshot that came with it.
 The screenshot is the strongest evidence: decide from the screen it shows, its error text and its button labels before the wording of the message.
 category: the product area of the screen. billing for payment, invoice, refund and checkout screens; technical for error pages, crashes and blank screens; account for login, 2FA and profile screens; cancellation when the customer wants to stop the plan; other when nothing matches.
@@ -115,7 +116,7 @@ sla_hours: critical = 1, high = 4, normal = 24, low = 72.`,
   },
   {
     id: 'image-classification', name: 'Image classification · 8 fields',
-    blurb: 'Attach any image: both runs classify the same pixels — /v1/decision in one pass, the LLM token by token.',
+    blurb: 'Attach any image: the LLM run classifies the pixels in tokens; /v1/systemone only sees the text context.',
     instructions: `You classify the image that comes with the request. The pixels are the evidence: the subject, the setting, the framing, and any text or UI in the frame.
 kind: the main subject. animal for a living creature, person when a human is the subject, object for a product, vehicle or tool, document for a page of text, screenshot for a capture of a device or application UI, scene for a landscape or room with no clear subject.
 scene: the setting behind the subject. screen for a screenshot, studio for a product shot on a plain backdrop, indoor, outdoor, unknown otherwise.
@@ -131,7 +132,7 @@ is_photo: true for a camera photo, false for an illustration, render or screensh
       is_screenshot: b('true when the image captures a device or application UI.'),
       has_visible_text: b('true when legible text is anywhere in the frame.'),
       text_language: e(['none', 'en', 'de', 'fr', 'es', 'other'], 'Language of the visible text; none when there is no text.'),
-      people_count: int(0, 5, 'Visible people, capped at 5.'),
+      people_count: int(0, 5, 1, 'Visible people, capped at 5.'),
       image_quality: e(['low', 'medium', 'high'], 'Sharpness and lighting of the shot.'),
       is_photo: b('true for a camera photo, false for an illustration, render or screenshot.'),
     },
@@ -187,12 +188,12 @@ Notify the user only when something could not be done or is unsafe (a window lef
       living_lights: e(['off', 'dim', 'on'], 'Living room lights.'),
       kitchen_lights: e(['off', 'dim', 'on'], 'Kitchen lights.'),
       bedroom_lights: e(['off', 'dim', 'on'], 'Bedroom lights.'),
-      hallway_brightness: {type: 'number', minimum: 0, maximum: 100, step: 10, description: 'Hallway brightness in percent.'},
+      hallway_brightness: {type: 'number', minimum: 0, maximum: 100, step: 20, description: 'Hallway brightness in percent, on a 20% grid.'},
       outdoor_lights: e(['off', 'motion', 'on'], 'Outdoor lights mode.'),
       living_blinds: e(['open', 'half', 'closed'], 'Living room blinds.'),
       bedroom_blinds: e(['open', 'half', 'closed'], 'Bedroom blinds.'),
       thermostat_mode: e(['off', 'heat', 'cool', 'auto'], 'Thermostat mode.'),
-      target_temp_c: int(16, 28, 'Target temperature in Celsius.'),
+      target_temp_c: int(16, 28, 2, 'Target temperature in Celsius, on a 2 degree grid.'),
       front_door: e(['locked', 'unlocked'], 'Front door lock.'),
       garage_door: e(['open', 'closed'], 'Garage door.'),
       alarm_mode: e(['disarmed', 'home', 'away', 'night'], 'Alarm mode.'),
@@ -228,7 +229,7 @@ beacon: flashing whenever moving near people, solid when stopped, off otherwise.
       report_blocked: b('true when the direct direction to the goal is blocked.'),
       reroute: b('true when the robot takes a direction other than the direct one.'),
       battery_warning: b('true when battery is below 20%.'),
-      eta_s: int(0, 120, 'Estimated seconds to the goal at the chosen speed (distance / speed, rounded, capped at 120; 0 when stopped).'),
+      eta_s: int(0, 120, 20, 'Estimated seconds to the goal at the chosen speed (distance / speed, rounded to 20 s, capped at 120; 0 when stopped).'),
     },
     context: `position: (12, 4)
 task: pick up from shelf S7 at (12, 14), direct direction north, distance 10 m
@@ -240,7 +241,7 @@ people: worker at 2.4 m east`,
   },
   {
     id: 'arm', name: 'Robot arm · JSON Schema · 8 fields',
-    blurb: 'The same engine fed a standard JSON Schema with integer and multipleOf number fields.',
+    blurb: 'The same engine fed a standard JSON Schema: integer and multipleOf number fields, scored on a coarse grid.',
     instructions: `You command a 4-axis pick-and-place arm. Joint angles are in degrees; the gripper opening is in cm.
 To pick an object: rotate the base to the object's bearing, lower the shoulder to the object's reach angle,
 open the gripper 1 cm wider than the object's width, and keep the wrist level (0) unless the object is tilted
@@ -248,10 +249,10 @@ open the gripper 1 cm wider than the object's width, and keep the wrist level (0
     schema: {
       type: 'object',
       properties: {
-        base_deg: {type: 'integer', minimum: -90, maximum: 90, description: 'Base rotation: the object bearing.'},
-        shoulder_deg: {type: 'integer', minimum: 0, maximum: 90, description: 'Shoulder angle: the reach angle.'},
-        wrist_deg: {type: 'integer', minimum: -45, maximum: 45, description: 'Wrist tilt: 0, or the object tilt.'},
-        gripper_cm: {type: 'number', minimum: 0, maximum: 12, multipleOf: 0.5, description: 'Opening: object width + 1.'},
+        base_deg: {type: 'integer', minimum: -90, maximum: 90, multipleOf: 30, description: 'Base rotation: the object bearing, to the nearest 30 degrees.'},
+        shoulder_deg: {type: 'integer', minimum: 0, maximum: 90, multipleOf: 30, description: 'Shoulder angle: the reach angle, to the nearest 30 degrees.'},
+        wrist_deg: {type: 'integer', minimum: -45, maximum: 45, multipleOf: 45, description: 'Wrist tilt: 0, or the object tilt.'},
+        gripper_cm: {type: 'number', minimum: 0, maximum: 12, multipleOf: 2, description: 'Opening: object width + 1, on a 2 cm grid.'},
         speed: {enum: ['slow', 'normal'], description: 'slow when fragile.'},
         vacuum: {type: 'boolean', description: 'Use the suction cup instead of the gripper for flat objects under 0.5 cm thick.'},
         confirm_with_camera: {type: 'boolean', description: 'true when the object confidence is below 0.8.'},

@@ -163,7 +163,7 @@ function FieldRow({
   )
   const setType = (type: FieldType) => {
     const patch: Partial<FormField> = { type }
-    if (type === 'integer') Object.assign(patch, { minimum: f.minimum ?? 0, maximum: f.maximum ?? 10 })
+    if (type === 'integer') Object.assign(patch, { minimum: f.minimum ?? 0, maximum: f.maximum ?? 10, step: f.step ?? 1 })
     if (type === 'number') Object.assign(patch, { minimum: f.minimum ?? 0, maximum: f.maximum ?? 1, step: f.step ?? 0.1 })
     onEdit(patch)
   }
@@ -231,7 +231,7 @@ function FieldRow({
               <span className="nums">
                 {num('minimum', 'min')}
                 {num('maximum', 'max')}
-                {f.type === 'number' && num('step', 'step')}
+                {(f.type === 'number' || f.type === 'integer') && num('step', 'step')}
               </span>
             </>
           )}
